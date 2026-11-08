@@ -113,6 +113,7 @@ bool synchronizeTime() {
 // Pump attempts transfer every authorized wake, including when kettle is empty.
 // Timeout means attempt finished; it does not prove that water moved.
 void transferWaterToTank() {
+  bool glassTankFull = false;
   reportController(STATE_ACTIVE);
   reportOperation(STATE_TRANSFERRING);
   if (!ENABLE_ACTUATORS) {
@@ -120,7 +121,10 @@ void transferWaterToTank() {
     mqttDelay(1000);
     return;
   }
-  if (digitalRead(glassTankWaterSensorPin) == LOW) 
+  delay(250);
+  glassTankFull = digitalRead(glassTankWaterSensorPin);
+  delay(250);
+  if (glassTankFull == LOW) 
   {
     RemoteLog.println("Glass tank is already full");
     return;
@@ -133,7 +137,10 @@ void transferWaterToTank() {
       RemoteLog.println("Emergency shutdown triggered during transfer");
       break;
     }
-    if (digitalRead(glassTankWaterSensorPin) == LOW) {
+    delay(250);
+    glassTankFull = digitalRead(glassTankWaterSensorPin);
+    delay(250);
+    if (glassTankFull == LOW) {
       RemoteLog.println("Glass tank is now full");
       break;
     }
@@ -154,7 +161,9 @@ void fillWater() {
   }
   RemoteLog.println("Filling kettle");
   mqttDelay(250);
-  if (digitalRead(kettleWaterSensorPin) == LOW) {
+  bool kettleFull = digitalRead(kettleWaterSensorPin);
+  mqttDelay(250);
+  if (kettleFull == LOW) {
     RemoteLog.println("Kettle is already full");
     mqttDelay(250);
     return;
@@ -167,7 +176,10 @@ void fillWater() {
       RemoteLog.println("Emergency shutdown triggered during water filling");
       shutdownSystem();
     }
-    if (digitalRead(kettleWaterSensorPin) == LOW) {
+    mqttDelay(250);
+    kettleFull = digitalRead(kettleWaterSensorPin);
+    mqttDelay(250);
+    if (kettleFull == LOW) {
       delay(100);
       RemoteLog.println("Kettle is now full");
       break;
@@ -176,7 +188,9 @@ void fillWater() {
   }
   digitalWrite(solenoidPin, LOW);
   mqttDelay(250);
-  if (digitalRead(kettleWaterSensorPin) == LOW) {
+  kettleFull = digitalRead(kettleWaterSensorPin);
+  mqttDelay(250);
+  if (kettleFull == LOW) {
     RemoteLog.println("Water filling complete");
   }
   else {
