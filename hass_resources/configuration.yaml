@@ -1,0 +1,22 @@
+# Loads default set of integrations. Do not remove.
+default_config:
+
+# Load frontend themes from the themes folder
+frontend:
+  themes: !include_dir_merge_named themes
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
+
+
+# START - Automated Water Heater Configuration
+
+homeassistant:
+  allowlist_external_dirs:
+    - /config/waterboiler_logs
+
+shell_command:
+  rotate_waterboiler_log: "sh /config/waterboiler_logs/rotate.sh"
+
+# END - Automated Water Heater Configuration

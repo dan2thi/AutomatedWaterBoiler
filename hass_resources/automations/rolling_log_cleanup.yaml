@@ -1,0 +1,13 @@
+# Following automation will run every day at midnight and on Home Assistant startup to clean up the ESP32 logs, retaining only the last seven days of logs.
+
+alias: Water Boiler - Rolling Log Cleanup
+description: Retains only the last seven days of ESP32 logs
+triggers:
+  - trigger: time
+    at: '00:00:00'
+  - trigger: homeassistant
+    event: start
+conditions: []
+actions:
+  - action: shell_command.rotate_waterboiler_log
+mode: single

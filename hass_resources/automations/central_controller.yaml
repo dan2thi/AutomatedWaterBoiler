@@ -1,0 +1,345 @@
+# Following automation is the central controller for the water boiler. It handles all requests from the water boiler and decides whether to approve or deny them based on the current state, off-peak windows, and other conditions.
+
+alias: Water Boiler - Central Controller
+description: Controls cooling, transfers and off-peak cycles
+triggers:
+  - trigger: mqtt
+    topic: waterboiler/request
+conditions: []
+actions:
+  - variables:
+      weekday_start: '{{ states(''input_datetime.weekday_off_peak_start'') }}'
+      weekday_end: '{{ states(''input_datetime.weekday_off_peak_end'') }}'
+      weekend_end: '{{ states(''input_datetime.weekend_off_peak_end'') }}'
+      sunday_start: '{{ states(''input_datetime.sunday_off_peak_start'') }}'
+      cooling_seconds: '{{ states(''input_number.water_boiler_cooling_duration'') | int(10800) }}'
+      retry_seconds: '{{ states(''input_number.water_boiler_retry_duration'') | int(900) }}'
+      msg: '{{ trigger.payload_json }}'
+      action_requested: '{{ trigger.payload_json.action | default('''') }}'
+      request_id: '{{ trigger.payload_json.request_id | default('''') }}'
+      wd: '{{ now().weekday() | int }}'
+      clock: '{{ now().strftime(''%H:%M:%S'') }}'
+  - condition: template
+    value_template: |-
+      {{ (request_id | length > 0) and
+         (action_requested in
+         ['wake', 'transfer_done', 'cycle', 'boil_finished']) }}
+  - variables:
+      window_id: >-
+        {% set d = now() %} {% set w = wd | int %} {% set t = clock %} {% if w
+        in [0,1,2,3] and t >= weekday_start %}
+          night:{{ d.strftime('%Y-%m-%d') }}
+        {% elif w in [1,2,3,4] and t < weekday_end %}
+          night:{{ (d - timedelta(days=1)).strftime('%Y-%m-%d') }}
+        {% elif w == 4 and t >= weekday_start %}
+          weekend:{{ d.strftime('%Y-%m-%d') }}
+        {% elif w == 5 and t < weekend_end %}
+          weekend:{{ (d - timedelta(days=1)).strftime('%Y-%m-%d') }}
+        {% elif w == 6 and sunday_start <= t < weekend_end %}
+          sunday:{{ d.strftime('%Y-%m-%d') }}
+        {% else %}
+          none
+        {% endif %}
+      window_end: >-
+        {% set w = wd | int %} {% set t = clock %} {% if w in [0,1,2,3,4] and t
+        >= weekday_start %}
+          {% if w == 4 %}
+            {{ as_timestamp(today_at(weekend_end) + timedelta(days=1)) | int }}
+          {% else %}
+            {{ as_timestamp(today_at(weekday_end) + timedelta(days=1)) | int }}
+          {% endif %}
+        {% elif w in [1,2,3,4] and t < weekday_end %}
+          {{ as_timestamp(today_at(weekday_end)) | int }}
+        {% elif w == 5 and t < weekend_end %}
+          {{ as_timestamp(today_at(weekend_end)) | int }}
+        {% elif w == 6 and sunday_start <= t < weekend_end %}
+          {{ as_timestamp(today_at(weekend_end)) | int }}
+        {% else %}
+          0
+        {% endif %}
+  - variables:
+      next_window_start: >-
+        {% set d = now() %} {% set w = d.weekday() %} {% set t =
+        d.strftime('%H:%M:%S') %} {% if w == 6 and t < sunday_start %}
+          {{ as_timestamp(today_at(sunday_start)) | int }}
+        {% elif w == 6 %}
+          {{ as_timestamp(today_at(weekday_start) + timedelta(days=1)) | int }}
+        {% elif w == 5 %}
+          {{ as_timestamp(today_at(sunday_start) + timedelta(days=1)) | int }}
+        {% elif w in [0,1,2,3,4] and t < weekday_start %}
+          {{ as_timestamp(today_at(weekday_start)) | int }}
+        {% elif w in [0,1,2,3] %}
+          {{ as_timestamp(today_at(weekday_start) + timedelta(days=1)) | int }}
+        {% else %}
+          {{ as_timestamp(today_at(sunday_start) + timedelta(days=2)) | int }}
+        {% endif %}
+  - variables:
+      limit: |-
+        {% if window_id.startswith('night:') %}
+          4
+        {% elif window_id.startswith('weekend:') or
+              window_id.startswith('sunday:') %}
+          8
+        {% else %}
+          0
+        {% endif %}
+      cool_until: |-
+        {{ state_attr(
+          'input_datetime.water_boiler_cooling_until',
+          'timestamp') | float(0) }}
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: '{{ action_requested == ''wake'' }}'
+        sequence:
+          - action: mqtt.publish
+            data:
+              topic: waterboiler/authorization
+              retain: false
+              payload: >-
+                {% set phase = states('input_text.water_boiler_phase') %} {% set
+                deadline = state_attr(
+                  'input_datetime.water_boiler_cooling_until',
+                  'timestamp') | float(0) %}
+                {% set final_window =
+                   states('input_text.water_boiler_final_transfer_window') %}
+                {% set stored_window =
+                   states('input_text.water_boiler_window_id') %}
+                {% set now_ts = as_timestamp(now()) %}
+
+                {# Never sleep beyond the next off-peak start while outside a
+                window. #} {% set wait_seconds = [1, retry_seconds | int] | max
+                %} {% if window_id == 'none' %}
+                  {% set until_start = [1, (next_window_start | int) - (now_ts | int)] | max %}
+                  {% set wait_seconds = [wait_seconds, until_start] | min %}
+                {% endif %}
+
+                {# Also avoid oversleeping the cooling deadline. #} {% if phase
+                == 'cooling' and now_ts < deadline and deadline < 4102444800 %}
+                  {% set until_cooled = [1, (deadline - now_ts) | round(0, 'ceil') | int] | max %}
+                  {% set wait_seconds = [wait_seconds, until_cooled] | min %}
+                {% endif %}
+
+                {# A completed cooldown permits the final transfer even during
+                peak hours. #} {% if phase == 'cooling' and deadline > 0 and
+                now_ts >= deadline %}
+                  {% set decision = 'TRANSFER' %}
+                {% elif phase == 'ready' and window_id != 'none' %}
+                  {% if final_window == stored_window
+                        and stored_window not in ['none', 'unknown', '']
+                        and window_id == stored_window %}
+                    {% set decision = 'READY_SKIP_TRANSFER' %}
+                  {% else %}
+                    {% set decision = 'READY' %}
+                  {% endif %}
+                {% else %}
+                  {% set decision = 'WAIT' %}
+                {% endif %} {{ dict(
+                  request_id=request_id,
+                  decision=decision,
+                  retry_seconds=(wait_seconds | int)
+                ) | to_json }}
+      - conditions:
+          - condition: template
+            value_template: '{{ action_requested == ''transfer_done'' }}'
+        sequence:
+          - if:
+              - condition: template
+                value_template: |-
+                  {{ states('input_text.water_boiler_phase') == 'cooling'
+                     and cool_until | float(0) > 0
+                     and as_timestamp(now()) >= cool_until | float(0) }}
+            then:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.water_boiler_phase
+                data:
+                  value: ready
+              - variables:
+                  stored_window: '{{ states(''input_text.water_boiler_window_id'') }}'
+                  completed_cycles: >-
+                    {{ states('input_number.water_boiler_cycle_count') | int(0)
+                    }}
+                  window_limit: |-
+                    {% if stored_window.startswith('night:') %}
+                      4
+                    {% elif stored_window.startswith('weekend:') or
+                            stored_window.startswith('sunday:') %}
+                      8
+                    {% else %}
+                      0
+                    {% endif %}
+              - if:
+                  - condition: template
+                    value_template: |-
+                      {{ window_limit | int > 0
+                         and completed_cycles | int >= window_limit | int }}
+                then:
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.water_boiler_final_transfer_window
+                    data:
+                      value: '{{ stored_window }}'
+              - action: mqtt.publish
+                data:
+                  topic: waterboiler/authorization
+                  retain: false
+                  payload: |-
+                    {{ dict(
+                      request_id=request_id,
+                      decision='READY'
+                    ) | to_json }}
+            else:
+              - action: mqtt.publish
+                data:
+                  topic: waterboiler/authorization
+                  retain: false
+                  payload: |-
+                    {{ dict(
+                      request_id=request_id,
+                      decision='WAIT',
+                      retry_seconds=(retry_seconds | int)
+                    ) | to_json }}
+      - conditions:
+          - condition: template
+            value_template: '{{ action_requested == ''cycle'' }}'
+        sequence:
+          - if:
+              - condition: template
+                value_template: |-
+                  {{ window_id != 'none'
+                     and states('input_text.water_boiler_window_id')
+                         != window_id }}
+            then:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.water_boiler_cycle_count
+                data:
+                  value: 0
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.water_boiler_window_id
+                data:
+                  value: '{{ window_id }}'
+              - action: mqtt.publish
+                data:
+                  topic: waterboiler/cyclecounter
+                  payload: '0'
+                  retain: true
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: |-
+                      {{ window_id != 'none'
+                         and states('input_text.water_boiler_phase') == 'ready'
+                         and states('input_number.water_boiler_cycle_count')
+                             | int(99) < limit | int
+                         and (window_end | int -
+                              as_timestamp(now()) | int) >= 7
+                         and states('input_text.water_boiler_last_request')
+                             != request_id }}
+                sequence:
+                  - action: input_number.increment
+                    target:
+                      entity_id: input_number.water_boiler_cycle_count
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.water_boiler_last_request
+                    data:
+                      value: '{{ request_id }}'
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.water_boiler_phase
+                    data:
+                      value: cooling
+                  - action: input_datetime.set_datetime
+                    target:
+                      entity_id: input_datetime.water_boiler_cooling_until
+                    data:
+                      timestamp: 4102444800
+                  - action: mqtt.publish
+                    data:
+                      topic: waterboiler/cyclecounter
+                      payload: >-
+                        {{ states('input_number.water_boiler_cycle_count') | int
+                        }}
+                      retain: true
+                  - action: mqtt.publish
+                    data:
+                      topic: waterboiler/authorization
+                      retain: false
+                      payload: |-
+                        {{ dict(
+                          request_id=request_id,
+                          decision='APPROVED',
+                          window_end=window_end | int,
+                          expires_at=[
+                            as_timestamp(now()) | int + 90,
+                            window_end | int
+                          ] | min
+                        ) | to_json }}
+            default:
+              - action: mqtt.publish
+                data:
+                  topic: waterboiler/authorization
+                  retain: false
+                  payload: >-
+                    {% set remaining = (next_window_start | int) -
+                                       (as_timestamp(now()) | int) %}
+                    {% set stored_window =
+                    states('input_text.water_boiler_window_id') %}
+
+                    {% set previous_limit =
+                         4 if stored_window.startswith('night:')
+                         else 8 if stored_window.startswith('weekend:') or stored_window.startswith('sunday:')
+                         else 0 %}
+                    {% set at_limit =
+                         previous_limit > 0
+                         and (states('input_number.water_boiler_cycle_count') | int(-1)) >= previous_limit
+                         and (window_id == stored_window or window_id == 'none') %}
+                    {{ dict(
+                      request_id=request_id,
+                      decision=('MAX_CYCLES_REACHED' if at_limit else 'DENIED'),
+                      retry_seconds=(
+                        [1, [remaining, retry_seconds | int] | min] | max
+                      )
+                    ) | to_json }}
+      - conditions:
+          - condition: template
+            value_template: '{{ action_requested == ''boil_finished'' }}'
+        sequence:
+          - if:
+              - condition: template
+                value_template: |-
+                  {{ states('input_text.water_boiler_phase') == 'cooling'
+                     and states('input_text.water_boiler_last_request')
+                         == msg.get('cycle_request_id', '') }}
+            then:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.water_boiler_cooling_until
+                data:
+                  timestamp: '{{ as_timestamp(now()) | int + (cooling_seconds | int) }}'
+              - action: mqtt.publish
+                data:
+                  topic: waterboiler/authorization
+                  retain: false
+                  payload: |-
+                    {{ dict(
+                      request_id=request_id,
+                      decision='COOLING',
+                      sleep_seconds=(cooling_seconds | int)
+                    ) | to_json }}
+            else:
+              - action: mqtt.publish
+                data:
+                  topic: waterboiler/authorization
+                  retain: false
+                  payload: |-
+                    {{ dict(
+                      request_id=request_id,
+                      decision='WAIT',
+                      retry_seconds=(retry_seconds | int)
+                    ) | to_json }}
+mode: queued
+max: 20

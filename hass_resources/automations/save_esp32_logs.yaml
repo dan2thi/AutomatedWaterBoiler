@@ -1,0 +1,16 @@
+# Following 
+
+alias: Water Boiler - Save ESP32 Logs
+description: Save ESP32 MQTT diagnostic messages to a log file
+triggers:
+  - trigger: mqtt
+    topic: waterboiler/log
+conditions: []
+actions:
+  - action: notify.send_message
+    target:
+      entity_id: notify.water_boiler_esp32_log
+    data:
+      message: '{{ now().strftime(''%Y-%m-%d | %H:%M:%S'') }} {{ trigger.payload }}'
+mode: queued
+max: 100

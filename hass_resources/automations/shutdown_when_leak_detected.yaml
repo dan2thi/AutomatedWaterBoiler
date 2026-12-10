@@ -1,0 +1,31 @@
+# Following automation will trigger when the moisture sensor detects a leak and will send an MQTT message to shut down the water heater system and notify the user.
+
+alias: Shutdown MBR bedside automated water heater system
+description: ''
+triggers:
+  - trigger: moisture.detected
+    target:
+      entity_id: binary_sensor.tz3000_abaplimj_ts0207
+    options:
+      behavior: each
+      for: '00:00:00'
+conditions: []
+actions:
+  - action: mqtt.publish
+    metadata: {}
+    data:
+      evaluate_payload: false
+      qos: '0'
+      topic: mbr/bedside/leak
+      payload: 'ON'
+      retain: true
+  - action: notify.send_message
+    metadata: {}
+    target:
+      entity_id:
+        - notify.danushs_iphone
+        - notify.iphone_7
+    data:
+      title: Water Leak detected!
+      message: Water Leak detected Master Bedroom bedside
+mode: single
