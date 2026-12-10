@@ -124,10 +124,13 @@ void transferWaterToTank() {
   delay(250);
   glassTankFull = digitalRead(glassTankWaterSensorPin);
   delay(250);
-  if (glassTankFull == LOW) 
-  {
-    RemoteLog.println("Glass tank is already full");
-    return;
+  if (glassTankFull == LOW){
+    delay(250);
+    glassTankFull = digitalRead(glassTankWaterSensorPin);
+    if (glassTankFull == LOW) {  // checking twice to avoid false positives from a single reading
+      RemoteLog.println("Glass tank is already full");
+      return;
+    }
   }
   unsigned long start = millis();
   digitalWrite(waterPumpPin, HIGH);
@@ -164,9 +167,14 @@ void fillWater() {
   bool kettleFull = digitalRead(kettleWaterSensorPin);
   mqttDelay(250);
   if (kettleFull == LOW) {
-    RemoteLog.println("Kettle is already full");
     mqttDelay(250);
-    return;
+    kettleFull = digitalRead(kettleWaterSensorPin);
+    delay(100);
+    if (kettleFull == LOW) {  // checking twice to avoid false positives from a single reading
+      RemoteLog.println("Kettle is already full");
+      mqttDelay(250);
+      return;
+    }
   }
   unsigned long start = millis();
   digitalWrite(solenoidPin, HIGH);
