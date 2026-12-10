@@ -325,17 +325,28 @@ ls -lh /config/waterboiler_logs/esp32.log
 ```text
 AutomatedWaterBoiler/
 ├── include/
-│   ├── connection_secrets.h         # Credential template
-│   └── connection_util.h           # MQTT and utility declarations
+│   ├── connection_secrets.h           # Wi-Fi and MQTT credential template
+│   └── connection_util.h              # MQTT and utility declarations
 ├── src/
-│   ├── main.cpp                    # Hardware control and operating sequence
-│   └── connection_util.cpp         # Wi-Fi, MQTT, discovery and remote logs
-├── lib/                            # PlatformIO local libraries
-├── test/                           # Test directory and historical version
-├── platformio.ini                  # ESP32 board and build dependencies
-├── automation.yaml                 # Home Assistant automations (to be added)
-├── configuration.yaml              # Home Assistant configuration changes (to be added)
-└── README.md
+│   ├── main.cpp                       # Hardware control and operational logic
+│   └── connection_util.cpp            # Wi-Fi, MQTT, discovery and remote logging
+├── hass_resources/
+│   ├── automations/
+│   │   ├── central_controller.yaml    # Central authorization and scheduling
+│   │   ├── rolling_log_cleanup.yaml   # Automatic seven-day log retention
+│   │   ├── save_esp32_logs.yaml        # MQTT-based ESP32 log collection
+│   │   └── shutdown_when_leak_detected.yaml
+│   │                                  # Emergency leak detection automation
+│   ├── waterboiler_logs/
+│   │   └── rotate.sh                  # Rolling log cleanup script
+│   └── configuration.yaml             # Home Assistant configuration
+├── lib/                               # PlatformIO local libraries
+├── test/                              # Test directory and legacy firmware
+├── .vscode/                           # Visual Studio Code settings
+├── .gitignore                         # Git exclusion rules
+├── .gitignore.optional                # Optional Git exclusion rules
+├── platformio.ini                     # ESP32 board and build configuration
+└── README.md                          # Project documentation
 ```
 
 `waterboiler_logs/rotate.sh` should also be version-controlled if maintained as a separate deployment script. Do not commit generated log files, local backups, broker credentials or an unredacted Home Assistant configuration. The `connection_secrets_actual.h` file is created locally and is not tracked.
